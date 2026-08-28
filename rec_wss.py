@@ -12,66 +12,78 @@ usage:
     env DEBUG=1 rec_wss -p jcba -s fmkaratsu # debug print
 """
 
+import argparse
+import http.client
 import os
+import pprint
 import sys
 import time
-import argparse
+
 import requests
 import websocket
-import pprint
-import http
+
+DEBUG = 'DEBUG' in os.environ
+
+PROVIDERS = {
+    'jcba': {
+        'origin': 'https://www.jcbasimul.com',
+        'url': 'https://api.radimo.smen.biz/api/v1/select_stream'
+               '?station={station}&channel=0&quality=high&burst=5',
+    },
+    'fmplapla': {
+        'origin': 'https://fmplapla.com',
+        'url': 'https://fmplapla.com/api/select_stream?station={station}&burst=5',
+    },
+}
 
 
-class wss:
-    def __init__(self, provider, station_id, duration=0):
-        self.station_id = station_id
+class StreamRecorder:
+    """Fetch a station's stream token and relay its WebSocket audio to stdout."""
+
+    def __init__(self, provider: str, station_id: str, duration: int = 0):
+        if provider not in PROVIDERS:
+            print('Not provider.')
+            print(', '.join(PROVIDERS))
+            sys.exit(1)
+
         self.duration = duration
         self.start_time = time.time()
-        if 'DEBUG' in os.environ:
+
+        if DEBUG:
             websocket.enableTrace(True)
-            http.client.HTTPConnection.debuglevel=1
+            http.client.HTTPConnection.debuglevel = 1
 
-        # token, location
-        if provider == 'jcba':
-            headers = {
-                    "Origin": "https://www.jcbasimul.com"
-                    }
-            url = 'https://api.radimo.smen.biz/api/v1/select_stream?station={st}&channel=0&quality=high&burst=5'.format(st=self.station_id)
-        elif provider == 'fmplapla':
-            headers = {
-                    "Origin": "https://fmplapla.com"
-                    }
-            url = 'https://fmplapla.com/api/select_stream?station={st}&burst=5'.format(st=self.station_id)
-        else:
-            print('Not provider.')
-            print('jcba or fmplapla.')
-            sys.exit()
-        res = requests.post(url, headers=headers)
-        json = res.json()
-        if 'DEBUG' in os.environ:
+        config = PROVIDERS[provider]
+        headers = {'Origin': config['origin']}
+        url = config['url'].format(station=station_id)
+
+        response = requests.post(url, headers=headers)
+        response.raise_for_status()
+        payload = response.json()
+        if DEBUG:
             print(url)
-            pprint.pprint(json)
-        self.token = json['token']
-        self.location = json['location']
+            pprint.pprint(payload)
 
-        self.ws = websocket.WebSocketApp(
+        self.token = payload['token']
+        self.location = payload['location']
+
+    def run(self):
+        ws = websocket.WebSocketApp(
             self.location,
             subprotocols=['listener.fmplapla.com'],
             on_open=self._on_open, on_message=self._on_message)
         try:
-            self.ws.run_forever()
-        except (Exception, KeyboardInterrupt, SystemExit) as e:
-            self.ws.close()
+            ws.run_forever()
+        except (KeyboardInterrupt, SystemExit):
+            ws.close()
 
-    def _on_message(self, data, message):
-        if data:
-            sys.stdout.buffer.write(message)
-        if self.duration > 0:
-            if self.duration < (time.time() - self.start_time):
-                raise KeyboardInterrupt
+    def _on_message(self, ws, message):
+        sys.stdout.buffer.write(message)
+        if self.duration > 0 and (time.time() - self.start_time) > self.duration:
+            raise KeyboardInterrupt
 
-    def _on_open(self, data):
-        self.ws.send(self.token)
+    def _on_open(self, ws):
+        ws.send(self.token)
 
 
 def main():
@@ -84,7 +96,8 @@ def main():
     parser.add_argument('-t', '--time', type=int, default=0,
                         help='stop writing the output after its seconds reaches duration. it defaults to 0, meaning that loop forever.')
     args = parser.parse_args()
-    radio = wss(args.provider, args.station, args.time)
+    recorder = StreamRecorder(args.provider, args.station, args.time)
+    recorder.run()
 
 
 if __name__ == '__main__':
